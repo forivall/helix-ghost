@@ -7,15 +7,19 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/alecthomas/kong"
 	"github.com/gobwas/ws"
 	"github.com/gobwas/ws/wsutil"
+	"marwan.io/iterm2"
+	iterm2client "marwan.io/iterm2/client"
 )
 
 type CLIFlags struct {
 	Port   int    `kong:"default=4001,name='http-port',help='HTTP port'"`
 	Editor string `kong:"default='hx',name='editor',help='Editor command'"`
+	Iterm  bool   `kong:"default=false,name='iterm',help='Run as iterm2 script'"`
 }
 
 var cli CLIFlags
@@ -27,11 +31,23 @@ type GhostText struct {
 }
 
 var GTSession GhostText
+var it2client *iterm2client.Client
+var itapp iterm2.App
 
 func main() {
 	kong.Parse(&cli)
 
 	limiter := &ConnectionLimiter{}
+
+	if cli.Iterm {
+		var err error
+		it2client, err = iterm2client.New("helix-ghost")
+		if err != nil {
+			log.Fatalf("Failed to connect to iterm2 %v", err)
+			return
+		}
+		log.Printf("Connected to iterm2 %v", it2client)
+	}
 
 	// set up the handler for an HTTP request from the client
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -119,6 +135,19 @@ func handleWebSockets(ln net.Listener, limiter *ConnectionLimiter) {
 	// open the editor in the background, with  a channel to signal this handler when the editor quits
 	editorDone := make(chan bool, 1)
 	go func() {
+		if cli.Iterm {
+			err = runCommandInIterm(it2client, fmt.Sprintf(" %s '%s'\n", cli.Editor, strings.ReplaceAll(GTSession.Filename, "'", "'\\''")))
+			if err != nil {
+				log.Println("Error creating iterm window:", err)
+				editorDone <- false
+				return
+			}
+			// leave it running and connected.
+			// TODO: watch and disconnect somehow, probably need to update the iterm2 go lib to support it (this doesnt work)
+			// err = waitForClose(it2client)
+			// editorDone <- (err == nil) // true = success, false = error
+			return
+		}
 		err := openEditor(cli.Editor, GTSession.Filename)
 		editorDone <- (err == nil) // true = success, false = error
 	}()
